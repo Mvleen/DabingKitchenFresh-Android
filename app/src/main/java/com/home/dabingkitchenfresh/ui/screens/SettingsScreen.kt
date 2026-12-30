@@ -107,7 +107,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -126,9 +125,7 @@ import com.home.dabingkitchenfresh.data.OpenAiProviderPreset
 import com.home.dabingkitchenfresh.data.RouteMode
 import com.home.dabingkitchenfresh.data.RouteStatus
 import com.home.dabingkitchenfresh.data.SyncUiState
-import com.home.dabingkitchenfresh.model.CookingLog
 import com.home.dabingkitchenfresh.model.IsoTime
-import com.home.dabingkitchenfresh.model.QuantityFormatter
 import com.home.dabingkitchenfresh.model.ReminderSettings
 import com.home.dabingkitchenfresh.model.VisionSettings
 import com.home.dabingkitchenfresh.ui.components.LegalDocType
@@ -147,7 +144,6 @@ enum class SettingsSubpage(val title: String) {
     HOME("设置"),
     CHEF_RIG("小厨娘动画与音效"),
     NOTIFICATIONS("提醒与通知"),
-    HISTORY("最近做过的菜"),
     BACKUP("备份与数据管理"),
     AI("识菜与 AI 助手"),
     NAS_SYNC("跨端数据同步"),
@@ -161,6 +157,7 @@ fun SettingsScreen(
     container: AppContainer,
     initialSubpage: SettingsSubpage = SettingsSubpage.HOME,
     onNavigateBack: () -> Unit,
+    onOpenCookingHistory: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onPreviewCookingAnimation: () -> Unit,
     onPreviewLaunchSplash: () -> Unit,
@@ -267,7 +264,6 @@ fun SettingsScreen(
     var importErrorText by remember { mutableStateOf<String?>(null) }
     var showReminderTimeDialog by remember { mutableStateOf(false) }
     var showUnknownSourcesDialog by remember { mutableStateOf(false) }
-    var showAllHistory by remember { mutableStateOf(false) }
     var readingLegalDoc by remember { mutableStateOf<LegalDocType?>(null) }
 
     fun persistVisionSilently(
@@ -398,12 +394,15 @@ fun SettingsScreen(
                     // 分组 2：记录与数据
                     item(key = "grp_data") {
                         SettingsGroupContainer(header = "记录与数据") {
+                            val activeCookCount = remember(uiState.cookingLogs) {
+                                uiState.cookingLogs.count { !it.isReverted }
+                            }
                             SettingsNavRow(
                                 icon = Icons.Rounded.History,
                                 iconTint = semantic.tealAccent,
-                                title = "最近做过的菜",
-                                valueText = "${uiState.cookingLogs.size} 条",
-                                onClick = { activeSubpage = SettingsSubpage.HISTORY }
+                                title = "做饭历史与日历",
+                                valueText = "$activeCookCount 道",
+                                onClick = onOpenCookingHistory
                             )
                             HorizontalDivider(color = semantic.cardBorder, modifier = Modifier.padding(horizontal = 14.dp))
                             SettingsNavRow(
@@ -553,17 +552,6 @@ fun SettingsScreen(
                             },
                             onPickReminderTime = { showReminderTimeDialog = true },
                             onPreviewDailyReminder = onPreviewDailyReminder
-                        )
-                    }
-                }
-
-                SettingsSubpage.HISTORY -> {
-                    item(key = "sub_history") {
-                        CookingHistoryCard(
-                            logs = uiState.cookingLogs,
-                            showAll = showAllHistory,
-                            onToggleShowAll = { showAllHistory = !showAllHistory },
-                            onRevertLog = { logId -> container.repository.revertCookingLog(logId) }
                         )
                     }
                 }
@@ -2114,79 +2102,7 @@ private fun GeminiVisionSettingsCard(
     }
 }
 
-// MARK: - 烹饪历史与备份子页组件
-
-@Composable
-private fun CookingHistoryCard(
-    logs: List<CookingLog>,
-    showAll: Boolean,
-    onToggleShowAll: () -> Unit,
-    onRevertLog: (String) -> Unit
-) {
-    val semantic = KitchenTheme.colors
-    val displayed = if (showAll) logs else logs.take(15)
-
-    SettingsSectionCard(
-        icon = Icons.Rounded.History,
-        iconTint = semantic.tealAccent,
-        title = "最近做过的菜（共 ${logs.size} 条）",
-        subtitle = "支持一键撤销扣减并退回原始保质期批次"
-    ) {
-        if (logs.isEmpty()) {
-            Text(
-                text = "还没有做菜记录。在「今日」或「菜谱」确认做菜后，这里会自动记录每次扣减明细。",
-                style = MaterialTheme.typography.bodySmall,
-                color = semantic.secondaryText
-            )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                displayed.forEachIndexed { idx, log ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(text = log.recipeEmoji, fontSize = 24.sp)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = log.recipeName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    textDecoration = if (log.isReverted) TextDecoration.LineThrough else TextDecoration.None,
-                                    color = if (log.isReverted) semantic.secondaryText else MaterialTheme.colorScheme.onSurface
-                                )
-                                if (log.isReverted) {
-                                    Surface(shape = RoundedCornerShape(999.dp), color = semantic.subtleFill) {
-                                        Text("已撤销", style = MaterialTheme.typography.labelSmall, color = semantic.secondaryText, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                                    }
-                                }
-                            }
-                            Text(IsoTime.formatShortDateTime(log.cookedAt), style = MaterialTheme.typography.labelSmall, color = semantic.secondaryText)
-                            if (log.deductions.isNotEmpty()) {
-                                val summary = log.deductions.joinToString(" · ") {
-                                    "${it.ingredientName} -${QuantityFormatter.format(it.deductedAmount)}${it.unit}"
-                                }
-                                Text("库存变动：$summary", style = MaterialTheme.typography.labelSmall, color = semantic.secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        if (!log.isReverted) {
-                            OutlinedButton(onClick = { onRevertLog(log.id) }, shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                                Text("撤销", style = MaterialTheme.typography.labelMedium, color = semantic.warmOrange)
-                            }
-                        }
-                    }
-                    if (idx < displayed.lastIndex) HorizontalDivider(color = semantic.cardBorder)
-                }
-            }
-            if (logs.size > 15) {
-                TextButton(onClick = onToggleShowAll, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                    Text(if (showAll) "收起更多记录" else "展开全部 ${logs.size} 条记录")
-                }
-            }
-        }
-    }
-}
+// MARK: - 备份子页组件
 
 @Composable
 private fun BackupAndDataCard(

@@ -1,6 +1,5 @@
 package com.home.dabingkitchenfresh.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Kitchen
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.RestaurantMenu
@@ -52,6 +51,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +83,7 @@ import com.home.dabingkitchenfresh.ui.rig.LaunchSplashOverlay
 import com.home.dabingkitchenfresh.ui.screens.AddStockSheet
 import com.home.dabingkitchenfresh.ui.screens.CameraVegetableScannerSheet
 import com.home.dabingkitchenfresh.ui.screens.ChefDiscoveryScreen
+import com.home.dabingkitchenfresh.ui.screens.CookingHistoryScreen
 import com.home.dabingkitchenfresh.ui.screens.CookingModeScreen
 import com.home.dabingkitchenfresh.ui.screens.DailyReminderPopupDialog
 import com.home.dabingkitchenfresh.ui.screens.FridgeScreen
@@ -156,6 +157,7 @@ fun MainShell(
     // 主导航与二级页状态
     var selectedTab by remember { mutableStateOf(MainTab.TODAY) }
     var activeRecipeDetailId by remember { mutableStateOf<String?>(null) }
+    var showingCookingHistory by remember { mutableStateOf(false) }
     var showingSettings by remember { mutableStateOf(false) }
     var settingsInitialSubpage by remember { mutableStateOf(SettingsSubpage.HOME) }
     var preselectedIngredientIdForRecipes by remember { mutableStateOf<String?>(null) }
@@ -285,21 +287,11 @@ fun MainShell(
         uiState.shoppingItems.count { !it.isChecked }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 1. 主界面框架：5 Tab Scaffold / 菜谱详情 / 分级设置页
-        when {
-            showingSettings -> {
-                SettingsScreen(
-                    container = container,
-                    initialSubpage = settingsInitialSubpage,
-                    onNavigateBack = { showingSettings = false },
-                    onRequestNotificationPermission = onRequestNotificationPermission,
-                    onPreviewCookingAnimation = { triggerPreviewCookingCelebration() },
-                    onPreviewLaunchSplash = { showingLaunchSplash = true },
-                    onPreviewDailyReminder = { showingDailyReminderPopup = true }
-                )
-            }
+    val saveableStateHolder = rememberSaveableStateHolder()
 
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 1. 主界面框架：菜谱详情 / 做饭历史 / 分级设置页 / 5 Tab Scaffold
+        when {
             activeRecipeDetailId != null -> {
                 RecipeDetailScreen(
                     recipeId = activeRecipeDetailId!!,
@@ -322,6 +314,37 @@ fun MainShell(
                         previewPhoto = PreviewPhotoItem(filename, title)
                     },
                     onKeepScreenOnChange = onKeepScreenOnChange
+                )
+            }
+
+            showingCookingHistory -> {
+                saveableStateHolder.SaveableStateProvider(key = "cooking_history_screen") {
+                    CookingHistoryScreen(
+                        repository = container.repository,
+                        imageStorage = container.imageStorage,
+                        onNavigateBack = {
+                            showingCookingHistory = false
+                            saveableStateHolder.removeState("cooking_history_screen")
+                        },
+                        onOpenRecipeDetail = { recipeId -> activeRecipeDetailId = recipeId },
+                        onInspectPhoto = { previewPhoto = it }
+                    )
+                }
+            }
+
+            showingSettings -> {
+                SettingsScreen(
+                    container = container,
+                    initialSubpage = settingsInitialSubpage,
+                    onNavigateBack = { showingSettings = false },
+                    onOpenCookingHistory = {
+                        settingsInitialSubpage = SettingsSubpage.HOME
+                        showingCookingHistory = true
+                    },
+                    onRequestNotificationPermission = onRequestNotificationPermission,
+                    onPreviewCookingAnimation = { triggerPreviewCookingCelebration() },
+                    onPreviewLaunchSplash = { showingLaunchSplash = true },
+                    onPreviewDailyReminder = { showingDailyReminderPopup = true }
                 )
             }
 
@@ -354,6 +377,7 @@ fun MainShell(
                                         else -> Unit
                                     }
                                 },
+                                onOpenHistory = { showingCookingHistory = true },
                                 onOpenTimers = { openTimerSheetWithPermissionCheck() },
                                 onOpenSettings = { openSettings(SettingsSubpage.HOME) }
                             )
@@ -449,7 +473,7 @@ fun MainShell(
         // 2. 全局底部悬浮层：ToastUndoBanner + FloatingTimerDock
         val showBottomDockHere = activeCookingMode == null && !isChefGuided && celebratingRequest == null && !showingLaunchSplash
         if (showBottomDockHere) {
-            val bottomOffset = if (activeRecipeDetailId == null && !showingSettings && !isChefDetail) 84.dp else 14.dp
+            val bottomOffset = if (activeRecipeDetailId == null && !showingCookingHistory && !showingSettings && !isChefDetail) 84.dp else 14.dp
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -683,6 +707,7 @@ private fun MainGlobalTopBar(
     activeRoute: ActiveRoute,
     hasPendingSync: Boolean,
     onPrimaryTabAction: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenTimers: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -736,6 +761,14 @@ private fun MainGlobalTopBar(
                         fontWeight = FontWeight.Bold
                     )
                 }
+            }
+
+            IconButton(onClick = onOpenHistory) {
+                Icon(
+                    imageVector = Icons.Rounded.CalendarMonth,
+                    contentDescription = "做饭历史",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
 
             IconButton(onClick = onOpenTimers) {

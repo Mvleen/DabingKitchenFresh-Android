@@ -1206,14 +1206,7 @@ class NasSyncEngine(
                     merged[r.id] = r
                 }
             }
-            return merged.values.sortedWith { lhs, rhs ->
-                val lTime = IsoTime.parseInstant(lhs.cookedAt)
-                val rTime = IsoTime.parseInstant(rhs.cookedAt)
-                when {
-                    lTime != null && rTime != null && lTime != rTime -> rTime.compareTo(lTime)
-                    else -> lhs.id.compareTo(rhs.id)
-                }
-            }
+            return CookingHistoryIndex.sortLogsDescending(merged.values.toList())
         }
 
         /** 合并买菜清单：过滤已删食材外键，勾选状态单调或运算，数量优先取较新时间戳（同时则取较大值） */

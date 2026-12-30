@@ -34,6 +34,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -655,7 +656,7 @@ class KitchenRepository(
             _state.update {
                 it.copy(
                     stockBatches = cleanedBatches,
-                    cookingLogs = listOf(log) + it.cookingLogs
+                    cookingLogs = CookingHistoryIndex.sortLogsDescending(listOf(log) + it.cookingLogs)
                 )
             }
             persistAndNotifyLocked()
@@ -667,6 +668,52 @@ class KitchenRepository(
             "已完成「${recipe.name}」，已自动扣减 ${log.deductions.size} 批食材库存"
         }
         showToast(summary, undoLogId = log.id)
+        return log
+    }
+
+    /**
+     * 补记过去或今天做过的菜：
+     * - 不扣减当前冰箱库存（deductions 为空），自动按时间倒序归档并触发跨端同步；
+     * - 自动限制不晚于当前时刻，防未来时间戳污染推荐与日历。
+     */
+    fun addManualCookingLog(
+        recipeId: String?,
+        recipeName: String,
+        recipeEmoji: String,
+        cookedDate: LocalDate,
+        hour: Int = 18,
+        minute: Int = 30
+    ): CookingLog? {
+        val trimmedName = recipeName.trim()
+        if (trimmedName.isEmpty()) return null
+        val emoji = recipeEmoji.trim().ifEmpty { "🍳" }
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val clampedDate = if (cookedDate.isAfter(today)) today else cookedDate
+        val nowInstant = Instant.now()
+        val candidateInstant = clampedDate
+            .atTime(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+            .atZone(zone)
+            .toInstant()
+        val finalInstant = if (candidateInstant.isAfter(nowInstant)) nowInstant else candidateInstant
+
+        val log = CookingLog(
+            recipeId = recipeId?.trim()?.takeIf { it.isNotEmpty() } ?: IsoTime.newUuid(),
+            recipeName = trimmedName,
+            recipeEmoji = emoji,
+            cookedAt = IsoTime.toIso(finalInstant),
+            deductions = emptyList(),
+            isReverted = false
+        )
+        synchronized(dataLock) {
+            _state.update {
+                it.copy(
+                    cookingLogs = CookingHistoryIndex.sortLogsDescending(it.cookingLogs + log)
+                )
+            }
+            persistAndNotifyLocked()
+        }
+        showToast("已补记「$trimmedName」（不扣减当前库存）", undoLogId = log.id)
         return log
     }
 
@@ -718,10 +765,10 @@ class KitchenRepository(
                 )
             }
             persistAndNotifyLocked()
-            toastMsg = if (skippedDeletedCount > 0) {
-                "已撤销「${log.recipeName}」（已跳过 $skippedDeletedCount 项已删食材）"
-            } else {
-                "已撤销「${log.recipeName}」，对应蔬菜库存已恢复"
+            toastMsg = when {
+                log.deductions.isEmpty() -> "已移除「${log.recipeName}」的做菜记录"
+                skippedDeletedCount > 0 -> "已撤销「${log.recipeName}」（已跳过 $skippedDeletedCount 项已删食材）"
+                else -> "已撤销「${log.recipeName}」，对应蔬菜库存已恢复"
             }
         }
         if (toastMsg != null) {
